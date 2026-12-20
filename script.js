@@ -1,4 +1,10 @@
-import { ObjectDetector, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest";
+import {
+  ObjectDetector,
+  FilesetResolver,
+} from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const WASM_ROOT =
+  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 
 const startBtn = document.getElementById("startBtn");
 const statusEl = document.getElementById("status");
@@ -15,19 +21,16 @@ const IS_MIRROR = FACING_MODE === "user";
 
 async function initDetector() {
   statusEl.textContent = "モデル読み込み中...";
-  const vision = await FilesetResolver.forVisionTasks(
-    "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@latest/wasm"
-  );
+  const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
   detector = await ObjectDetector.createFromOptions(vision, {
     baseOptions: {
-      // 汎用物体検出モデル（EfficientDet-Lite0系）の配置先をプロジェクトに合わせて指定
       modelAssetPath:
         "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
       delegate: "GPU",
     },
     runningMode: "VIDEO",
     scoreThreshold: 0.5,
-    categoryAllowlist: ["person"],
+    categoryAllowlist: ["person", "cat"],
   });
 }
 
@@ -43,14 +46,13 @@ async function startCamera() {
 
   const stream = await navigator.mediaDevices.getUserMedia({
     video: {
-      facingMode: { ideal: FACING_MODE }, // 内カメラ
+      facingMode: { ideal: FACING_MODE },
       width: { ideal: 640 },
       height: { ideal: 480 },
     },
     audio: false,
   });
 
-  // プレビューとCanvasを鏡像表示にする
   const mirrorTransform = IS_MIRROR ? "scaleX(-1)" : "none";
   video.style.transform = mirrorTransform;
   canvas.style.transform = mirrorTransform;
@@ -65,14 +67,28 @@ async function startCamera() {
   detectLoop();
 }
 
+function drawLabel(text, box, color) {
+  const textX = box.originX;
+  const textY = Math.max(20, box.originY - 6);
+
+  ctx.save();
+  ctx.fillStyle = color;
+  ctx.font = "16px sans-serif";
+  if (IS_MIRROR) {
+    ctx.translate(textX + box.width, textY);
+    ctx.scale(-1, 1);
+    ctx.fillText(text, 0, 0);
+  } else {
+    ctx.fillText(text, textX, textY);
+  }
+  ctx.restore();
+}
+
 function detectLoop() {
   if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
     const result = detector.detectForVideo(video, performance.now());
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    
-    // detectLoop 内の集計・描画部分
     const detections = result.detections ?? [];
     let personCount = 0;
     let catCount = 0;
@@ -95,43 +111,10 @@ function detectLoop() {
       ctx.lineWidth = 3;
       ctx.strokeRect(box.originX, box.originY, box.width, box.height);
 
-      ctx.fillStyle = color;
-      ctx.font = "16px sans-serif";
-      ctx.fillText(
-        `${label} ${(score * 100).toFixed(0)}%`,
-        box.originX,
-        Math.max(20, box.originY - 6)
-      );
+      drawLabel(`${label} ${(score * 100).toFixed(0)}%`, box, color);
     }
 
-statusEl.textContent = `人: ${personCount}人 / 猫: ${catCount}匹`;
-
-    for (const det of people) {
-      const box = det.boundingBox;
-      const score = det.categories?.[0]?.score ?? 0;
-      if (!box) continue;
-
-      ctx.strokeStyle = "#22c55e";
-      ctx.lineWidth = 3;
-      ctx.strokeRect(box.originX, box.originY, box.width, box.height);
-
-      // canvas自体を scaleX(-1) にしているため、文字だけ反転を打ち消して描画
-      const label = `person ${(score * 100).toFixed(0)}%`;
-      const textX = box.originX;
-      const textY = Math.max(20, box.originY - 6);
-
-      ctx.save();
-      ctx.fillStyle = "#22c55e";
-      ctx.font = "16px sans-serif";
-      if (IS_MIRROR) {
-        ctx.translate(textX + box.width, textY);
-        ctx.scale(-1, 1);
-        ctx.fillText(label, 0, 0);
-      } else {
-        ctx.fillText(label, textX, textY);
-      }
-      ctx.restore();
-    }
+    statusEl.textContent = `人: ${personCount}人 / 猫: ${catCount}匹`;
   }
   rafId = requestAnimationFrame(detectLoop);
 }
