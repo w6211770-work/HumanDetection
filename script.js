@@ -28,8 +28,9 @@ async function createDetector(vision, delegate) {
       delegate,
     },
     runningMode: "VIDEO",
-    scoreThreshold: 0.1, // 切り分け用（確定後に 0.35〜0.5 へ調整）
-    // 切り分け中は categoryAllowlist を外して全ラベルを確認
+    scoreThreshold: 0.8, // まずは 0.35〜0.5 に上げる
+    maxResults: 5,
+    categoryAllowlist: ["person", "cat"], // 必要なら外して比較
   });
 }
 
@@ -113,6 +114,18 @@ function detectLoop() {
     try {
       const result = detector.detectForVideo(video, performance.now());
       const raw = result.detections ?? [];
+
+      // ここに追加（約30フレームごとに確認）
+      if (raw.length > 0 && frameCount % 30 === 0) {
+        console.table(
+          raw.map((d) => ({
+            label: d.categories?.[0]?.categoryName,
+            score: Number((d.categories?.[0]?.score ?? 0).toFixed(3)),
+            w: Math.round(d.boundingBox?.width ?? 0),
+            h: Math.round(d.boundingBox?.height ?? 0),
+          }))
+        );
+      }
 
       let personCount = 0;
       let catCount = 0;

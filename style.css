@@ -64,3 +64,26 @@ canvas {
   height: 100%;
   pointer-events: none;
 }
+
+.video-wrap {
+  position: relative;
+  width: 640px;
+  max-width: 100%;
+}
+
+#status {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  z-index: 10;
+  margin: 0;
+  padding: 4px 8px;
+  background: rgba(0, 0, 0, 0.6);
+  color: #fff;
+  font-size: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
