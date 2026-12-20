@@ -17,7 +17,7 @@ let rafId = null;
 let lastVideoTime = -1;
 let frameCount = 0;
 
-const FACING_MODE = "user"; // 内カメラ（背面は "environment"）
+const FACING_MODE = "environment"; // 外カメラ（内カメラは "user"）
 const IS_MIRROR = FACING_MODE === "user";
 
 async function createDetector(vision, delegate) {
@@ -28,8 +28,8 @@ async function createDetector(vision, delegate) {
       delegate,
     },
     runningMode: "VIDEO",
-    scoreThreshold: 0.35, // 切り分け用に少し下げて確認
-    categoryAllowlist: ["person", "cat"],
+    scoreThreshold: 0.1, // 切り分け用（確定後に 0.5 へ戻す）
+    // 切り分け中は categoryAllowlist を外して全ラベルを確認
   });
 }
 
@@ -112,33 +112,45 @@ function detectLoop() {
 
     try {
       const result = detector.detectForVideo(video, performance.now());
-      const detections = result.detections ?? [];
+      const raw = result.detections ?? [];
+
       let personCount = 0;
       let catCount = 0;
+      const topLabels = [];
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      for (const det of detections) {
+      for (const det of raw) {
         const topCat = det.categories?.[0];
-        const label = topCat?.categoryName;
+        const label = topCat?.categoryName ?? "unknown";
         const score = topCat?.score ?? 0;
         const box = det.boundingBox;
-        if (!box || (label !== "person" && label !== "cat")) continue;
+
+        if (topLabels.length < 3) {
+          topLabels.push(`${label}:${(score * 100).toFixed(0)}%`);
+        }
+
+        if (!box) continue;
 
         if (label === "person") personCount++;
         if (label === "cat") catCount++;
 
-        const color = label === "cat" ? "#f59e0b" : "#22c55e";
+        const isTarget = label === "person" || label === "cat";
+        const color =
+          label === "cat" ? "#f59e0b" : label === "person" ? "#22c55e" : "#60a5fa";
+
         ctx.strokeStyle = color;
-        ctx.lineWidth = 3;
+        ctx.lineWidth = isTarget ? 3 : 1;
         ctx.strokeRect(box.originX, box.originY, box.width, box.height);
         drawLabel(`${label} ${(score * 100).toFixed(0)}%`, box, color);
       }
 
-      statusEl.textContent = `人: ${personCount}人 / 猫: ${catCount}匹 (f:${frameCount})`;
+      const labelText = topLabels.length ? topLabels.join(",") : "none";
+      statusEl.textContent =
+        `人:${personCount} 猫:${catCount} raw:${raw.length} [${labelText}] f:${frameCount}`;
     } catch (err) {
       console.error("detectForVideo error:", err);
-      statusEl.textContent = `推論エラー: ${err.message}`;
+      statusEl.textContent = `推論エラー: ${err.message} f:${frameCount}`;
       return;
     }
   }
