@@ -15,23 +15,36 @@ const ctx = canvas.getContext("2d");
 let detector = null;
 let rafId = null;
 let lastVideoTime = -1;
+let frameCount = 0;
 
 const FACING_MODE = "user"; // 内カメラ（背面は "environment"）
 const IS_MIRROR = FACING_MODE === "user";
 
-async function initDetector() {
-  statusEl.textContent = "モデル読み込み中...";
-  const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
-  detector = await ObjectDetector.createFromOptions(vision, {
+async function createDetector(vision, delegate) {
+  return ObjectDetector.createFromOptions(vision, {
     baseOptions: {
       modelAssetPath:
         "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
-      delegate: "GPU",
+      delegate,
     },
     runningMode: "VIDEO",
-    scoreThreshold: 0.5,
+    scoreThreshold: 0.35, // 切り分け用に少し下げて確認
     categoryAllowlist: ["person", "cat"],
   });
+}
+
+async function initDetector() {
+  statusEl.textContent = "モデル読み込み中...";
+  const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
+
+  try {
+    detector = await createDetector(vision, "GPU");
+    console.info("ObjectDetector initialized with GPU");
+  } catch (gpuErr) {
+    console.warn("GPU初期化失敗、CPUへフォールバック:", gpuErr);
+    detector = await createDetector(vision, "CPU");
+    console.info("ObjectDetector initialized with CPU");
+  }
 }
 
 async function startCamera() {
@@ -58,10 +71,18 @@ async function startCamera() {
   canvas.style.transform = mirrorTransform;
 
   video.srcObject = stream;
+
+  await new Promise((resolve) => {
+    if (video.readyState >= 1) return resolve();
+    video.addEventListener("loadedmetadata", resolve, { once: true });
+  });
+
   await video.play();
 
-  canvas.width = video.videoWidth;
-  canvas.height = video.videoHeight;
+  canvas.width = video.videoWidth || 640;
+  canvas.height = video.videoHeight || 480;
+  lastVideoTime = -1;
+  frameCount = 0;
 
   statusEl.textContent = "検知中";
   detectLoop();
@@ -87,34 +108,39 @@ function drawLabel(text, box, color) {
 function detectLoop() {
   if (video.readyState >= 2 && video.currentTime !== lastVideoTime) {
     lastVideoTime = video.currentTime;
-    const result = detector.detectForVideo(video, performance.now());
+    frameCount++;
 
-    const detections = result.detections ?? [];
-    let personCount = 0;
-    let catCount = 0;
+    try {
+      const result = detector.detectForVideo(video, performance.now());
+      const detections = result.detections ?? [];
+      let personCount = 0;
+      let catCount = 0;
 
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-    for (const det of detections) {
-      const topCat = det.categories?.[0];
-      const label = topCat?.categoryName;
-      const score = topCat?.score ?? 0;
-      const box = det.boundingBox;
-      if (!box || (label !== "person" && label !== "cat")) continue;
+      for (const det of detections) {
+        const topCat = det.categories?.[0];
+        const label = topCat?.categoryName;
+        const score = topCat?.score ?? 0;
+        const box = det.boundingBox;
+        if (!box || (label !== "person" && label !== "cat")) continue;
 
-      if (label === "person") personCount++;
-      if (label === "cat") catCount++;
+        if (label === "person") personCount++;
+        if (label === "cat") catCount++;
 
-      const color = label === "cat" ? "#f59e0b" : "#22c55e";
+        const color = label === "cat" ? "#f59e0b" : "#22c55e";
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 3;
+        ctx.strokeRect(box.originX, box.originY, box.width, box.height);
+        drawLabel(`${label} ${(score * 100).toFixed(0)}%`, box, color);
+      }
 
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 3;
-      ctx.strokeRect(box.originX, box.originY, box.width, box.height);
-
-      drawLabel(`${label} ${(score * 100).toFixed(0)}%`, box, color);
+      statusEl.textContent = `人: ${personCount}人 / 猫: ${catCount}匹 (f:${frameCount})`;
+    } catch (err) {
+      console.error("detectForVideo error:", err);
+      statusEl.textContent = `推論エラー: ${err.message}`;
+      return;
     }
-
-    statusEl.textContent = `人: ${personCount}人 / 猫: ${catCount}匹`;
   }
   rafId = requestAnimationFrame(detectLoop);
 }
