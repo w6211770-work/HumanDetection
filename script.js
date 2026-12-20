@@ -17,7 +17,7 @@ let rafId = null;
 let lastVideoTime = -1;
 let frameCount = 0;
 
-const FACING_MODE = "environment"; // 外カメラ（内カメラは "user"）
+const FACING_MODE = "user"; // 内カメラ（背面は "environment"）
 const IS_MIRROR = FACING_MODE === "user";
 
 async function createDetector(vision, delegate) {
@@ -28,7 +28,7 @@ async function createDetector(vision, delegate) {
       delegate,
     },
     runningMode: "VIDEO",
-    scoreThreshold: 0.1, // 切り分け用（確定後に 0.5 へ戻す）
+    scoreThreshold: 0.1, // 切り分け用（確定後に 0.35〜0.5 へ調整）
     // 切り分け中は categoryAllowlist を外して全ラベルを確認
   });
 }
