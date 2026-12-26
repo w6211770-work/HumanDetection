@@ -1,5 +1,5 @@
 import {
-  ObjectDetector,
+  PoseLandmarker,
   FilesetResolver,
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
 
@@ -54,7 +54,7 @@ window.addEventListener("unhandledrejection", (e) => {
   pushLog("PROMISE", [e.reason]);
 });
 
-let detector = null;
+let landmarker = null;
 let activeDelegate = null;
 let rafId = null;
 let lastVideoTime = -1;
@@ -63,34 +63,36 @@ let frameCount = 0;
 const FACING_MODE = "user"; // 内カメラ（背面は "environment"）
 const IS_MIRROR = FACING_MODE === "user";
 
-async function createDetector(vision, delegate) {
-  return ObjectDetector.createFromOptions(vision, {
+async function createLandmarker(vision, delegate) {
+  return PoseLandmarker.createFromOptions(vision, {
     baseOptions: {
       modelAssetPath:
-        "https://storage.googleapis.com/mediapipe-models/object_detector/efficientdet_lite0/int8/1/efficientdet_lite0.tflite",
+        "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
       delegate,
     },
     runningMode: "VIDEO",
-    scoreThreshold: 0.25, // 切り分け用に一旦下げる（普段は 0.4〜0.5 推奨）
-    maxResults: 5,
+    numPoses: 3, // 最大3人まで同時検知
+    minPoseDetectionConfidence: 0.5,
+    minPosePresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5,
   });
 }
 
-async function initDetector() {
+async function initLandmarker() {
   statusEl.textContent = "モデル読み込み中...";
   const t0 = performance.now();
   const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
   console.info(`FilesetResolver OK (${Math.round(performance.now() - t0)}ms)`);
 
   try {
-    detector = await createDetector(vision, "GPU");
+    landmarker = await createLandmarker(vision, "GPU");
     activeDelegate = "GPU";
-    console.info("ObjectDetector initialized with GPU");
+    console.info("PoseLandmarker initialized with GPU");
   } catch (gpuErr) {
     console.warn("GPU初期化失敗、CPUへフォールバック:", gpuErr);
-    detector = await createDetector(vision, "CPU");
+    landmarker = await createLandmarker(vision, "CPU");
     activeDelegate = "CPU";
-    console.info("ObjectDetector initialized with CPU");
+    console.info("PoseLandmarker initialized with CPU");
   }
 }
 
@@ -100,8 +102,8 @@ async function startCamera() {
     return;
   }
 
-  if (!detector) {
-    await initDetector();
+  if (!landmarker) {
+    await initLandmarker();
   }
 
   const stream = await navigator.mediaDevices.getUserMedia({
@@ -137,19 +139,54 @@ async function startCamera() {
   detectLoop();
 }
 
-function drawLabel(text, box, color) {
-  const textX = box.originX;
-  const textY = Math.max(20, box.originY - 6);
+function drawBoundingBoxFromLandmarks(landmarks, index) {
+  let minX = 1,
+    minY = 1,
+    maxX = 0,
+    maxY = 0;
 
+  for (const lm of landmarks) {
+    // 画面内にあるポイントのみ計算（見切れ対策）
+    if (lm.visibility !== undefined && lm.visibility < 0.3) continue;
+    if (lm.x < minX) minX = lm.x;
+    if (lm.y < minY) minY = lm.y;
+    if (lm.x > maxX) maxX = lm.x;
+    if (lm.y > maxY) maxY = lm.y;
+  }
+
+  if (maxX <= minX || maxY <= minY) return;
+
+  const x = Math.max(0, minX * canvas.width);
+  const y = Math.max(0, minY * canvas.height);
+  const w = Math.min(canvas.width - x, (maxX - minX) * canvas.width);
+  const h = Math.min(canvas.height - y, (maxY - minY) * canvas.height);
+
+  // 枠を描画
+  ctx.strokeStyle = "#22c55e";
+  ctx.lineWidth = 3;
+  ctx.strokeRect(x, y, w, h);
+
+  // 簡易的に関節点も描画（不要なら削除可）
+  ctx.fillStyle = "#22c55e";
+  for (const lm of landmarks) {
+    if (lm.visibility !== undefined && lm.visibility < 0.5) continue;
+    ctx.beginPath();
+    ctx.arc(lm.x * canvas.width, lm.y * canvas.height, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // ラベル描画
+  const text = `person #${index + 1}`;
+  const textY = Math.max(20, y - 6);
   ctx.save();
-  ctx.fillStyle = color;
+  ctx.fillStyle = "#22c55e";
   ctx.font = "16px sans-serif";
   if (IS_MIRROR) {
-    ctx.translate(textX + box.width, textY);
+    ctx.translate(x + w, textY);
     ctx.scale(-1, 1);
     ctx.fillText(text, 0, 0);
   } else {
-    ctx.fillText(text, textX, textY);
+    ctx.fillText(text, x, textY);
   }
   ctx.restore();
 }
@@ -160,43 +197,16 @@ function detectLoop() {
     frameCount++;
 
     try {
-      const result = detector.detectForVideo(video, performance.now());
-      const raw = result.detections ?? [];
-
-      let personCount = 0;
-      let catCount = 0;
-      const topLabels = [];
+      const result = landmarker.detectForVideo(video, performance.now());
+      const poses = result.landmarks ?? [];
 
       ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-      for (const det of raw) {
-        const topCat = det.categories?.[0];
-        const label = topCat?.categoryName ?? "unknown";
-        const score = topCat?.score ?? 0;
-        const box = det.boundingBox;
+      poses.forEach((landmarks, i) => {
+        drawBoundingBoxFromLandmarks(landmarks, i);
+      });
 
-        if (topLabels.length < 3) {
-          topLabels.push(`${label}:${(score * 100).toFixed(0)}%`);
-        }
-
-        if (!box) continue;
-
-        if (label === "person") personCount++;
-        if (label === "cat") catCount++;
-
-        const isTarget = label === "person" || label === "cat";
-        const color =
-          label === "cat" ? "#f59e0b" : label === "person" ? "#22c55e" : "#60a5fa";
-
-        ctx.strokeStyle = color;
-        ctx.lineWidth = isTarget ? 3 : 1;
-        ctx.strokeRect(box.originX, box.originY, box.width, box.height);
-        drawLabel(`${label} ${(score * 100).toFixed(0)}%`, box, color);
-      }
-
-      const labelText = topLabels.length ? topLabels.join(",") : "none";
-      statusEl.textContent =
-        `[${activeDelegate}] 人:${personCount} 猫:${catCount} raw:${raw.length} [${labelText}] f:${frameCount}`;
+      statusEl.textContent = `[${activeDelegate}] 人:${poses.length} f:${frameCount}`;
     } catch (err) {
       console.error("detectForVideo error:", err);
       statusEl.textContent = `推論エラー: ${err.message} f:${frameCount}`;
@@ -223,5 +233,5 @@ window.addEventListener("pagehide", () => {
   if (stream instanceof MediaStream) {
     stream.getTracks().forEach((t) => t.stop());
   }
-  detector?.close?.();
+  landmarker?.close?.();
 });
