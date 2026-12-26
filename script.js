@@ -12,7 +12,50 @@ const video = document.getElementById("video");
 const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d");
 
+const logEl = document.getElementById("debugLog");
+const logs = [];
+
+function pushLog(level, args) {
+  const msg = args
+    .map((a) => {
+      if (a instanceof Error) return `${a.name}: ${a.message}`;
+      if (typeof a === "object" && a !== null) {
+        try {
+          return JSON.stringify(a);
+        } catch {
+          return String(a);
+        }
+      }
+      return String(a);
+    })
+    .join(" ");
+  const line = `[${new Date().toISOString().slice(11, 23)}] ${level}: ${msg}`;
+  logs.push(line);
+  if (logs.length > 80) logs.shift();
+  if (logEl) logEl.textContent = logs.join("\n");
+}
+
+for (const level of ["info", "warn", "error"]) {
+  const orig = console[level].bind(console);
+  console[level] = (...args) => {
+    try {
+      orig(...args);
+    } catch {
+      // ignore
+    }
+    pushLog(level.toUpperCase(), args);
+  };
+}
+
+window.addEventListener("error", (e) => {
+  pushLog("UNCAUGHT", [e.message, `${e.filename}:${e.lineno}`]);
+});
+window.addEventListener("unhandledrejection", (e) => {
+  pushLog("PROMISE", [e.reason]);
+});
+
 let detector = null;
+let activeDelegate = null;
 let rafId = null;
 let lastVideoTime = -1;
 let frameCount = 0;
@@ -28,22 +71,25 @@ async function createDetector(vision, delegate) {
       delegate,
     },
     runningMode: "VIDEO",
-    scoreThreshold: 0.4, // まずは 0.35〜0.5 に上げる
+    scoreThreshold: 0.25, // 切り分け用に一旦下げる（普段は 0.4〜0.5 推奨）
     maxResults: 5,
-    categoryAllowlist: ["person", "cat"], // 必要なら外して比較
   });
 }
 
 async function initDetector() {
   statusEl.textContent = "モデル読み込み中...";
+  const t0 = performance.now();
   const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
+  console.info(`FilesetResolver OK (${Math.round(performance.now() - t0)}ms)`);
 
   try {
     detector = await createDetector(vision, "GPU");
+    activeDelegate = "GPU";
     console.info("ObjectDetector initialized with GPU");
   } catch (gpuErr) {
     console.warn("GPU初期化失敗、CPUへフォールバック:", gpuErr);
     detector = await createDetector(vision, "CPU");
+    activeDelegate = "CPU";
     console.info("ObjectDetector initialized with CPU");
   }
 }
@@ -82,10 +128,12 @@ async function startCamera() {
 
   canvas.width = video.videoWidth || 640;
   canvas.height = video.videoHeight || 480;
+  console.info(`Video size: ${video.videoWidth}x${video.videoHeight}`);
+
   lastVideoTime = -1;
   frameCount = 0;
 
-  statusEl.textContent = "検知中";
+  statusEl.textContent = `検知中 (${activeDelegate})`;
   detectLoop();
 }
 
@@ -114,18 +162,6 @@ function detectLoop() {
     try {
       const result = detector.detectForVideo(video, performance.now());
       const raw = result.detections ?? [];
-
-      // ここに追加（約30フレームごとに確認）
-      if (raw.length > 0 && frameCount % 30 === 0) {
-        console.table(
-          raw.map((d) => ({
-            label: d.categories?.[0]?.categoryName,
-            score: Number((d.categories?.[0]?.score ?? 0).toFixed(3)),
-            w: Math.round(d.boundingBox?.width ?? 0),
-            h: Math.round(d.boundingBox?.height ?? 0),
-          }))
-        );
-      }
 
       let personCount = 0;
       let catCount = 0;
@@ -160,7 +196,7 @@ function detectLoop() {
 
       const labelText = topLabels.length ? topLabels.join(",") : "none";
       statusEl.textContent =
-        `人:${personCount} 猫:${catCount} raw:${raw.length} [${labelText}] f:${frameCount}`;
+        `[${activeDelegate}] 人:${personCount} 猫:${catCount} raw:${raw.length} [${labelText}] f:${frameCount}`;
     } catch (err) {
       console.error("detectForVideo error:", err);
       statusEl.textContent = `推論エラー: ${err.message} f:${frameCount}`;
