@@ -28,7 +28,7 @@ async function createDetector(vision, delegate) {
       delegate,
     },
     runningMode: "VIDEO",
-    scoreThreshold: 0.8, // まずは 0.35〜0.5 に上げる
+    scoreThreshold: 0.4, // まずは 0.35〜0.5 に上げる
     maxResults: 5,
     categoryAllowlist: ["person", "cat"], // 必要なら外して比較
   });
