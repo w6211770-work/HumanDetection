@@ -12,48 +12,6 @@ const video = document.getElementById("video");
 const canvas = document.getElementById("canvas");
 const ctx = canvas.getContext("2d");
 
-const logEl = document.getElementById("debugLog");
-const logs = [];
-
-function pushLog(level, args) {
-  const msg = args
-    .map((a) => {
-      if (a instanceof Error) return `${a.name}: ${a.message}`;
-      if (typeof a === "object" && a !== null) {
-        try {
-          return JSON.stringify(a);
-        } catch {
-          return String(a);
-        }
-      }
-      return String(a);
-    })
-    .join(" ");
-  const line = `[${new Date().toISOString().slice(11, 23)}] ${level}: ${msg}`;
-  logs.push(line);
-  if (logs.length > 80) logs.shift();
-  if (logEl) logEl.textContent = logs.join("\n");
-}
-
-for (const level of ["info", "warn", "error"]) {
-  const orig = console[level].bind(console);
-  console[level] = (...args) => {
-    try {
-      orig(...args);
-    } catch {
-      // ignore
-    }
-    pushLog(level.toUpperCase(), args);
-  };
-}
-
-window.addEventListener("error", (e) => {
-  pushLog("UNCAUGHT", [e.message, `${e.filename}:${e.lineno}`]);
-});
-window.addEventListener("unhandledrejection", (e) => {
-  pushLog("PROMISE", [e.reason]);
-});
-
 let landmarker = null;
 let activeDelegate = null;
 let rafId = null;
@@ -80,19 +38,15 @@ async function createLandmarker(vision, delegate) {
 
 async function initLandmarker() {
   statusEl.textContent = "モデル読み込み中...";
-  const t0 = performance.now();
   const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
-  console.info(`FilesetResolver OK (${Math.round(performance.now() - t0)}ms)`);
 
   try {
     landmarker = await createLandmarker(vision, "GPU");
     activeDelegate = "GPU";
-    console.info("PoseLandmarker initialized with GPU");
   } catch (gpuErr) {
     console.warn("GPU初期化失敗、CPUへフォールバック:", gpuErr);
     landmarker = await createLandmarker(vision, "CPU");
     activeDelegate = "CPU";
-    console.info("PoseLandmarker initialized with CPU");
   }
 }
 
@@ -130,7 +84,6 @@ async function startCamera() {
 
   canvas.width = video.videoWidth || 640;
   canvas.height = video.videoHeight || 480;
-  console.info(`Video size: ${video.videoWidth}x${video.videoHeight}`);
 
   lastVideoTime = -1;
   frameCount = 0;
